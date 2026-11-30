@@ -3,7 +3,8 @@
 # unmentioned group messages must stay silent.
 #
 # Events wait for the previous reply (after_reply) so a late reply is never attributed
-# to the next event.
+# to the next event. run.sh uses a 15 s attribution window; events with different
+# expectations in the same chat are >= 20 s apart so no reply is ambiguous.
 name: openclaw-phase1
 bot: {self_id: 10000, nickname: 大肥鱼}
 message_format: array

@@ -94,7 +94,7 @@ onebot-stub run \
   --out "$OUT/recordings" \
   --wait-ready 180s \
   --linger 30s \
-  --window 60s || status=$?
+  --window 15s || status=$?
 
 echo "---- stub report ----"
 cat "$OUT/recordings/report.md" || true
