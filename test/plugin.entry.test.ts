@@ -62,8 +62,8 @@ describe('package compatibility metadata', () => {
 
   it('advertises the tested openclaw build and plugin sdk versions', () => {
     expect(packageJson.openclaw.build).toEqual({
-      openclawVersion: '2026.4.26',
-      pluginSdkVersion: '2026.4.26',
+      openclawVersion: '2026.11.11',
+      pluginSdkVersion: '2026.11.11',
     });
   });
 

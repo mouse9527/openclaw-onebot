@@ -88,7 +88,7 @@ describe('gateway', () => {
     vi.restoreAllMocks();
   });
 
-  it('connects and includes access_token query', async () => {
+  it('connects with a Bearer Authorization header (no access_token query)', async () => {
     const wsServer = await startMockOneBotWsServer();
     const ac = new AbortController();
     const { startGateway } = await import('../src/gateway.js');
@@ -114,7 +114,8 @@ describe('gateway', () => {
       expect(wsServer.connectionUrls.length).toBeGreaterThan(0);
     });
 
-    expect(wsServer.connectionUrls[0]).toContain('access_token=TOKEN');
+    expect(wsServer.connectionUrls[0]).not.toContain('access_token');
+    expect(wsServer.connectionHeaders[0].authorization).toBe('Bearer TOKEN');
 
     ac.abort();
     await p;
@@ -325,7 +326,7 @@ describe('gateway', () => {
       message_id: 114,
       user_id: 225,
       group_id: 999001,
-      message: [{ type: 'text', data: { text: 'hello group' } }],
+      message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: 'hello group' } }],
       raw_message: 'hello group',
       sender: { user_id: 225, nickname: 'GroupUser', role: 'member' },
       self_id: 999,
@@ -379,7 +380,7 @@ describe('gateway', () => {
       message_id: 115,
       user_id: 226,
       group_id: 999002,
-      message: [{ type: 'text', data: { text: 'no react please' } }],
+      message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: 'no react please' } }],
       raw_message: 'no react please',
       sender: { user_id: 226, nickname: 'MutedGroupUser', role: 'member' },
       self_id: 999,
@@ -488,6 +489,7 @@ describe('gateway', () => {
         enabled: true,
         wsUrl: wsServer.wsUrl,
         httpUrl: 'http://x',
+        voiceEnabled: true,
         config: {},
       },
       abortSignal: ac.signal,
@@ -605,6 +607,7 @@ describe('gateway', () => {
         enabled: true,
         wsUrl: wsServer.wsUrl,
         httpUrl: 'http://x',
+        replyOnError: true,
         config: {},
       },
       abortSignal: ac.signal,

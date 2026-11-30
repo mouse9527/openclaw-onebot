@@ -1,10 +1,12 @@
 import WebSocket from "ws";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
+import type * as ChannelInbound from "openclaw/plugin-sdk/channel-inbound";
 import type {
   ResolvedOneBotAccount,
   OneBotEvent,
   OneBotMessageEvent,
   OneBotMessageSegment,
+  OneBotNoticeEvent,
 } from "./types.js";
 import { getOneBotRuntime } from "./runtime.js";
 import { reactToMessage, sendText as sendOutboundText, sendImage, sendRecord } from "./outbound.js";
@@ -20,9 +22,29 @@ export {
   processVoiceSegments,
 } from "./voice.js";
 
-// Reconnect configuration
+// Reconnect configuration. M-362: no attempt cap -- a long-running gateway must keep
+// retrying (capped at 60 s between attempts) instead of going silent after ~100 tries.
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000, 60000];
-const MAX_RECONNECT_ATTEMPTS = 100;
+
+const POKE_TEXT = "[戳一戳] 戳了戳你";
+
+type FormatInboundEnvelope = typeof ChannelInbound.formatInboundEnvelope;
+let sdkFormatInboundEnvelope: FormatInboundEnvelope | undefined;
+
+/**
+ * `channel.reply.formatInboundEnvelope` is no longer on the plugin runtime surface in
+ * OpenClaw 2026.11.x (it moved to the `openclaw/plugin-sdk/channel-inbound` export).
+ * Older hosts still expose the runtime method, so prefer it when present and load the
+ * SDK export lazily otherwise.
+ */
+async function resolveFormatInboundEnvelope(reply: unknown): Promise<FormatInboundEnvelope> {
+  const fromRuntime = (reply as { formatInboundEnvelope?: FormatInboundEnvelope } | undefined)?.formatInboundEnvelope;
+  if (typeof fromRuntime === "function") return fromRuntime;
+  if (!sdkFormatInboundEnvelope) {
+    sdkFormatInboundEnvelope = (await import("openclaw/plugin-sdk/channel-inbound")).formatInboundEnvelope;
+  }
+  return sdkFormatInboundEnvelope;
+}
 
 // Message batching — aligned with telegram text fragment gap
 const BATCH_GAP_MS = 1500;
@@ -62,6 +84,48 @@ export function extractRecordSegments(segments: OneBotMessageSegment[]): OneBotM
   return segments.filter((seg) => seg.type === "record");
 }
 
+/**
+ * True when the message @-mentions the bot itself (array segments, or a CQ-code
+ * raw_message as a fallback). `[CQ:at,qq=all]` does not count.
+ */
+export function isMentioningSelf(event: Pick<OneBotMessageEvent, "message" | "raw_message" | "self_id">): boolean {
+  const self = String(event.self_id ?? "");
+  if (!self) return false;
+  if (Array.isArray(event.message)) {
+    if (event.message.some((seg) => seg?.type === "at" && String(seg.data?.qq ?? "") === self)) {
+      return true;
+    }
+  }
+  const raw = typeof event.raw_message === "string" ? event.raw_message : "";
+  return raw.includes(`[CQ:at,qq=${self}]`) || raw.includes(`[CQ:at,qq=${self},`);
+}
+
+/**
+ * A poke (`notice.notify.poke`) aimed at the bot becomes a synthetic message so the
+ * agent can react to it like to an @-mention. Pokes at other members return null.
+ */
+export function pokeToMessageEvent(notice: OneBotNoticeEvent): OneBotMessageEvent | null {
+  if (notice.notice_type !== "notify" || notice.sub_type !== "poke") return null;
+  const self = String(notice.self_id ?? "");
+  const target = String(notice.target_id ?? "");
+  const userId = Number(notice.user_id);
+  if (!self || target !== self || !Number.isFinite(userId) || String(userId) === self) return null;
+  const groupId = notice.group_id == null ? undefined : Number(notice.group_id);
+  return {
+    post_type: "message",
+    message_type: groupId ? "group" : "private",
+    sub_type: "poke",
+    message_id: 0,
+    user_id: userId,
+    ...(groupId ? { group_id: groupId } : {}),
+    message: [{ type: "text", data: { text: POKE_TEXT } }],
+    raw_message: POKE_TEXT,
+    sender: { user_id: userId },
+    self_id: notice.self_id,
+    time: notice.time,
+  };
+}
+
 // ── Message batching ──
 
 interface BufferedMessage {
@@ -69,6 +133,10 @@ interface BufferedMessage {
   text: string;
   images: string[];
   recordSegments: OneBotMessageSegment[];
+  /** @-mentioned the bot (or poked it) */
+  mentioned: boolean;
+  /** MessageSid for the inbound context (synthetic for pokes) */
+  sid: string;
 }
 
 interface ChatBatch {
@@ -117,6 +185,9 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
 
   let reconnectAttempts = 0;
   let isAborted = false;
+  const requireMention = account.requireMention !== false;
+  const replyOnError = account.replyOnError === true;
+  const voiceEnabled = account.voiceEnabled === true;
   let currentWs: WebSocket | null = null;
   let isConnecting = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -151,8 +222,7 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
   };
 
   const scheduleReconnect = (customDelay?: number) => {
-    if (isAborted || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-      log?.error(`[onebot:${account.accountId}] Max reconnect attempts reached or aborted`);
+    if (isAborted) {
       return;
     }
 
@@ -186,15 +256,15 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
       const wsUrl = account.wsUrl;
       const wsOptions: WebSocket.ClientOptions = {};
 
-      let connectUrl = wsUrl;
+      // M-362: send the token as a Bearer header (OneBot v11 standard) instead of an
+      // ?access_token= query string, which ends up in proxy / access logs.
       if (account.accessToken) {
-        const separator = wsUrl.includes("?") ? "&" : "?";
-        connectUrl = `${wsUrl}${separator}access_token=${account.accessToken}`;
+        wsOptions.headers = { Authorization: `Bearer ${account.accessToken}` };
       }
 
       log?.info(`[onebot:${account.accountId}] Connecting to ${wsUrl}`);
 
-      const ws = new WebSocket(connectUrl, wsOptions);
+      const ws = new WebSocket(wsUrl, wsOptions);
       currentWs = ws;
 
       const pluginRuntime = getOneBotRuntime();
@@ -242,8 +312,10 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
 
         const envelopeOptions = pluginRuntime.channel.reply.resolveEnvelopeFormatOptions(cfg);
 
-        // Process voice segments → download, convert SILK, get local paths
-        const voiceMedia = await processVoiceSegments(combinedRecordSegs, log);
+        // Process voice segments → download, convert SILK, get local paths.
+        // M-362: off unless voiceEnabled -- the pipeline fetches peer-supplied URLs,
+        // reads peer-supplied local paths and shells out to ffmpeg / `uv run --with pilk`.
+        const voiceMedia = voiceEnabled ? await processVoiceSegments(combinedRecordSegs, log) : [];
         const voiceFilePaths = voiceMedia.map((v) => v.path);
 
         // Build text body — images as placeholders, voice handled via MediaPath
@@ -260,7 +332,9 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
 
         const userContent = combinedText + attachmentInfo;
 
-        const body = pluginRuntime.channel.reply.formatInboundEnvelope({
+        const formatEnvelope = await resolveFormatInboundEnvelope(pluginRuntime.channel.reply);
+        const wasMentioned = messages.some((m) => m.mentioned);
+        const body = formatEnvelope({
           channel: "OneBot",
           from: senderName,
           timestamp: last.event.time * 1000,
@@ -311,10 +385,11 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
           SenderName: senderName,
           Provider: "onebot",
           Surface: "onebot",
-          MessageSid: String(last.event.message_id),
+          MessageSid: last.sid,
           Timestamp: last.event.time * 1000,
           CommandAuthorized: commandAuthorized,
           CommandSource: "text",
+          ...(isGroup ? { WasMentioned: wasMentioned } : {}),
           OriginatingChannel: "onebot",
           OriginatingTo: toAddress,
           ...mediaPayload,
@@ -325,6 +400,8 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
         );
 
         const sendErrorMessage = async (errorText: string) => {
+          // M-362: internal errors stay in the log unless replyOnError is set.
+          if (!replyOnError) return;
           try {
             await sendOutboundText({ to: fromAddress, text: errorText, account });
           } catch (sendErr) {
@@ -440,10 +517,12 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
 
       // ── Buffer an incoming message and debounce dispatch ──
 
-      const bufferMessage = (event: OneBotMessageEvent) => {
+      const bufferMessage = (event: OneBotMessageEvent, opts?: { synthetic?: boolean }) => {
         const isGroup = event.message_type === "group";
         const senderId = String(event.user_id);
-        const senderName = event.sender.card || event.sender.nickname || senderId;
+        const senderName = event.sender?.card || event.sender?.nickname || senderId;
+        const synthetic = opts?.synthetic === true;
+        const mentioned = synthetic || isMentioningSelf(event);
         const text = extractText(event.message) || event.raw_message;
         const images = extractImages(event.message);
         const recordSegments = extractRecordSegments(event.message);
@@ -460,11 +539,17 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
         // Skip own messages
         if (event.user_id === event.self_id) return;
 
+        // M-362: group messages only wake the agent when they mention (or poke) the bot.
+        if (isGroup && requireMention && !mentioned) {
+          log?.debug?.(`[onebot:${account.accountId}] Ignoring unmentioned group message from ${peerId}`);
+          return;
+        }
+
         log?.info(
           `[onebot:${account.accountId}] ${isGroup ? "Group" : "Private"} message from ${senderName}(${senderId}) msg=${event.message_id}: ${text.slice(0, 100)}`,
         );
 
-        if (isGroup && account.groupAutoReact) {
+        if (isGroup && account.groupAutoReact && !synthetic) {
           void reactToMessage(account, event.message_id, account.groupAutoReactEmojiId)
             .then((result) => {
               if (!result.ok) {
@@ -485,7 +570,10 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
           ? `group:${event.group_id}::${senderId}`
           : `private:${senderId}`;
 
-        const buffered: BufferedMessage = { event, text, images, recordSegments };
+        const sid = synthetic
+          ? `onebot-poke-${event.time}-${senderId}`
+          : String(event.message_id);
+        const buffered: BufferedMessage = { event, text, images, recordSegments, mentioned, sid };
 
         const existing = chatBatches.get(batchKey);
         if (existing) {
@@ -574,9 +662,15 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
               bufferMessage(event as OneBotMessageEvent);
               break;
 
-            case "notice":
-              log?.debug?.(`[onebot:${account.accountId}] Notice: ${(event as { notice_type?: string }).notice_type}`);
+            case "notice": {
+              const poke = pokeToMessageEvent(event as OneBotNoticeEvent);
+              if (poke) {
+                bufferMessage(poke, { synthetic: true });
+              } else {
+                log?.debug?.(`[onebot:${account.accountId}] Notice: ${(event as { notice_type?: string }).notice_type}`);
+              }
               break;
+            }
           }
         } catch (err) {
           log?.error(`[onebot:${account.accountId}] Message parse error: ${err}`);
@@ -585,10 +679,14 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
 
       ws.on("close", (code, reason) => {
         log?.info(`[onebot:${account.accountId}] WebSocket closed: ${code} ${reason.toString()}`);
+        // Ignore late close events from a socket that has already been replaced.
+        if (currentWs !== null && currentWs !== ws) return;
         isConnecting = false;
         cleanup();
 
-        if (!isAborted && code !== 1000) {
+        // M-362: reconnect after any close (including a clean 1000 from a restarting
+        // OneBot backend); only an abort stops the loop.
+        if (!isAborted) {
           scheduleReconnect();
         }
       });

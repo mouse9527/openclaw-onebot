@@ -83,6 +83,9 @@ export function resolveOneBotAccount(
       groupAllowFrom: onebot?.groupAllowFrom,
       groupAutoReact: onebot?.groupAutoReact,
       groupAutoReactEmojiId: onebot?.groupAutoReactEmojiId,
+      requireMention: onebot?.requireMention,
+      replyOnError: onebot?.replyOnError,
+      voiceEnabled: onebot?.voiceEnabled,
     };
   } else {
     const account = onebot?.accounts?.[resolvedAccountId];
@@ -120,6 +123,9 @@ export function resolveOneBotAccount(
     allowFrom,
     groupAutoReact,
     groupAutoReactEmojiId,
+    requireMention: accountConfig.requireMention !== false,
+    replyOnError: accountConfig.replyOnError === true,
+    voiceEnabled: accountConfig.voiceEnabled === true,
     config: accountConfig,
   };
 }
