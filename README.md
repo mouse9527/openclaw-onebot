@@ -1,5 +1,37 @@
 # OpenClaw OneBot 11 Channel Plugin 🐧
 
+> **本仓库是 [`xucheng/openclaw-onebot`](https://github.com/xucheng/openclaw-onebot)（MIT）的私有 fork，用于 M-362 运行时 PoC。**
+> 审计结论见 [`AUDIT.md`](AUDIT.md)。与上游的差异：
+> - 适配 OpenClaw **2026.11.11**（入站信封改用 `openclaw/plugin-sdk/channel-inbound`）；
+> - 新配置项与默认值：`requireMention`（默认 `true`，群里只有 @ 或戳一戳机器人才唤醒）、`replyOnError`（默认 `false`，错误只进日志）、`voiceEnabled`（默认 `false`，语音只留 `[语音]` 占位）；
+> - 戳一戳（`notice.notify.poke`）指向机器人时当作一条被 @ 的消息；
+> - 任意关闭后都重连、不设次数上限；token 走 `Authorization: Bearer` 头；OneBot HTTP 调用 15 秒超时；
+> - 镜像 `ghcr.io/mouse9527/openclaw-onebot`（`Dockerfile`，基于官方 `2026.11.11-slim` 按 digest 固定，插件在 `/opt/openclaw-plugins/openclaw-onebot`）；
+> - `tests/e2e/`：真 OpenClaw 网关 + 本插件 + OneBot v11 桩 + 假模型的集成测试（只在 GitHub Actions 里跑）。
+>
+> 部署时 `openclaw.json` 片段：
+>
+> ```json5
+> {
+>   plugins: {
+>     allow: ["openclaw-onebot", "litellm"],
+>     load: { paths: ["/opt/openclaw-plugins/openclaw-onebot"] },
+>     entries: { "openclaw-onebot": { enabled: true } },
+>   },
+>   channels: {
+>     onebot: {
+>       enabled: true,
+>       wsUrl: "ws://onebot-stub:3001/",     // 插件主动连（正向 WS）
+>       httpUrl: "http://onebot-stub:3001",  // 发消息走 OneBot HTTP API（同一端口）
+>       accessToken: "${OPENCLAW_ONEBOT_TOKEN}",
+>       requireMention: true,
+>       allowFrom: ["group:30003", "private:20001"],
+>     },
+>   },
+> }
+> ```
+
+
 [中文](#中文) | [English](#english)
 
 ---
