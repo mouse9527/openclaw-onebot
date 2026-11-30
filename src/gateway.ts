@@ -163,7 +163,9 @@ export function resolveInboundCommandAuthorization(params: {
   }
 
   return resolveCommandAuthorized({
-    useAccessGroups: cfg.commands?.useAccessGroups !== false,
+    // `commands.useAccessGroups` left the typed config in OpenClaw 2026.11.x; read it
+    // loosely so an explicit `false` from an older config is still honoured.
+    useAccessGroups: (cfg.commands as { useAccessGroups?: boolean } | undefined)?.useAccessGroups !== false,
     authorizers: [
       {
         configured: hasAllowFrom,
