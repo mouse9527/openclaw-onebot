@@ -1,0 +1,8 @@
+# The plugin dials the stub (OneBot forward WS) and posts actions to the stub's HTTP API
+# on the same port: wsUrl ws://127.0.0.1:3001/  httpUrl http://127.0.0.1:3001
+targets:
+  - name: openclaw
+    role: forward
+    listen: 127.0.0.1:3001
+    token_env: OPENCLAW_ONEBOT_TOKEN
+    notes: openclaw-onebot (xucheng fork, M-362) on OpenClaw 2026.11.11; requireMention=true (phase 1, no ambient listening)

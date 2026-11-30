@@ -6,3 +6,5 @@ reference/
 TASK.md
 .clawhub-plugin/
 .clawhub-skill/
+tests/e2e/out/
+__pycache__/

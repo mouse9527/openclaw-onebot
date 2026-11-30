@@ -4,6 +4,7 @@ import type http from 'node:http';
 export interface MockWsServer {
   wsUrl: string;
   connectionUrls: string[];
+  connectionHeaders: http.IncomingHttpHeaders[];
   sendToAll: (obj: unknown) => void;
   sendRawToAll: (data: string) => void;
   closeAllClients: (code?: number, reason?: string) => void;
@@ -15,11 +16,13 @@ export async function startMockOneBotWsServer(): Promise<MockWsServer> {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
 
   const connectionUrls: string[] = [];
+  const connectionHeaders: http.IncomingHttpHeaders[] = [];
 
   wss.on('connection', (_socket, req) => {
     // req is http.IncomingMessage
     const r = req as http.IncomingMessage;
     connectionUrls.push(r.url ?? '');
+    connectionHeaders.push(r.headers);
   });
 
   // WebSocketServer may start listening before the caller attaches a listener.
@@ -39,6 +42,7 @@ export async function startMockOneBotWsServer(): Promise<MockWsServer> {
   return {
     wsUrl,
     connectionUrls,
+    connectionHeaders,
     sendToAll: (obj) => {
       const data = JSON.stringify(obj);
       for (const client of wss.clients) {

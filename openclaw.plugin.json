@@ -78,6 +78,21 @@
               { "type": "string" }
             ]
           },
+          "requireMention": {
+            "type": "boolean",
+            "default": true,
+            "description": "Group messages wake the agent only when they @-mention the bot or poke it (private messages are unaffected)"
+          },
+          "replyOnError": {
+            "type": "boolean",
+            "default": false,
+            "description": "Send dispatch errors and response timeouts back into the chat; by default they are only logged"
+          },
+          "voiceEnabled": {
+            "type": "boolean",
+            "default": false,
+            "description": "Download/read inbound voice segments and convert them with ffmpeg/pilk; by default voice becomes a [语音] placeholder"
+          },
           "configWrites": {
             "type": "boolean",
             "description": "Allow channel-initiated config writes"
@@ -221,6 +236,9 @@
                   { "type": "string" }
                 ]
               },
+              "requireMention": { "type": "boolean", "default": true },
+              "replyOnError": { "type": "boolean", "default": false },
+              "voiceEnabled": { "type": "boolean", "default": false },
               "configWrites": { "type": "boolean" },
               "commands": { "$ref": "#/$defs/commands" },
               "textChunkLimit": {

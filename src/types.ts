@@ -22,6 +22,12 @@ export interface OneBotAccountConfig {
   groupAutoReact?: boolean;
   /** QQ/NapCat emoji id used for automatic group reactions */
   groupAutoReactEmojiId?: string | number;
+  /** Group messages only wake the agent when they @-mention the bot or poke it (default true) */
+  requireMention?: boolean;
+  /** Send dispatch errors / timeouts back into the chat (default false: log only) */
+  replyOnError?: boolean;
+  /** Download / read inbound voice segments and convert them (default false: placeholder only) */
+  voiceEnabled?: boolean;
 }
 
 /**
@@ -37,6 +43,15 @@ export interface ResolvedOneBotAccount {
   allowFrom?: string[];
   groupAutoReact: boolean;
   groupAutoReactEmojiId: string | number;
+  /**
+   * Resolved by resolveOneBotAccount (default true). Optional here so callers that
+   * build an account by hand keep working; the gateway treats a missing value as true.
+   */
+  requireMention?: boolean;
+  /** Resolved default false; missing is treated as false. */
+  replyOnError?: boolean;
+  /** Resolved default false; missing is treated as false. */
+  voiceEnabled?: boolean;
   config: OneBotAccountConfig;
 }
 

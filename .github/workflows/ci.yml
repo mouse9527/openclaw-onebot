@@ -1,0 +1,143 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OPENCLAW_VERSION: "2026.11.11"
+
+jobs:
+  unit:
+    name: build + unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Typecheck + build (against openclaw ${{ env.OPENCLAW_VERSION }} types)
+        run: npm run build
+      - name: Unit tests
+        run: npx vitest run
+
+  stub-e2e:
+    name: OpenClaw + plugin vs OneBot stub (integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build plugin
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Install OpenClaw (pinned)
+        run: |
+          npm install -g "openclaw@${OPENCLAW_VERSION}" --no-audit --no-fund
+          openclaw --version
+      - name: Install OneBot stub (vendored copy, see tests/_vendor/onebot_stub/VENDORED.md)
+        run: python -m pip install ./tests/_vendor/onebot_stub
+      - name: Run scenario
+        run: bash tests/e2e/run.sh
+      - name: Step summary
+        if: always()
+        run: |
+          {
+            echo "### OneBot stub report (OpenClaw $OPENCLAW_VERSION)"
+            echo
+            cat tests/e2e/out/recordings/report.md 2>/dev/null || echo "(no report)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stub-e2e
+          path: |
+            tests/e2e/out/*.log
+            tests/e2e/out/*.jsonl
+            tests/e2e/out/*.txt
+            tests/e2e/out/recordings/
+          retention-days: 14
+
+  image:
+    name: image (build on PR, push on main)
+    needs: [unit, stub-e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to ghcr.io
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=oc-2026.11.11,enable=${{ github.ref == 'refs/heads/main' }}
+      - name: Build (pull request, no push)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: openclaw-onebot:ci
+          provenance: false
+      - name: Smoke test the image
+        if: github.event_name == 'pull_request'
+        run: |
+          docker run --rm --entrypoint node openclaw-onebot:ci /app/openclaw.mjs --version
+          docker run --rm --read-only --user 1000:1000 --entrypoint node -w /opt/openclaw-plugins/openclaw-onebot openclaw-onebot:ci \
+            --input-type=module -e "const m = await import('/opt/openclaw-plugins/openclaw-onebot/dist/index.js'); if (m.default?.id !== 'openclaw-onebot' || typeof m.default?.register !== 'function') { console.error('bad plugin entry', m.default); process.exit(1) } console.log('plugin entry ok:', m.default.id)"
+          docker run --rm --entrypoint sh openclaw-onebot:ci -c 'ls -la /opt/openclaw-plugins/openclaw-onebot /opt/openclaw-plugins/openclaw-onebot/node_modules; readlink /opt/openclaw-plugins/openclaw-onebot/node_modules/openclaw; id'
+      - id: build
+        name: Build and push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+      - name: Report digest
+        if: github.event_name != 'pull_request'
+        run: |
+          {
+            echo "### Image"
+            echo
+            echo "Pin by digest:"
+            echo
+            echo '```'
+            echo "ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

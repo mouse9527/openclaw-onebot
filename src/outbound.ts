@@ -29,6 +29,7 @@ export type OneBotReactionResult = {
 
 const STAGED_MEDIA_DIR = 'openclaw';
 const STAGED_MEDIA_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const API_TIMEOUT_MS = 15_000;
 
 function parseTarget(to: string): { type: 'private' | 'group'; id: number } {
   const normalized = to.replace(/^onebot:/i, '');
@@ -55,10 +56,12 @@ async function callApi(
     headers.Authorization = `Bearer ${account.accessToken}`;
   }
 
+  // M-362: bound every OneBot HTTP call; a hung backend must not wedge reply delivery.
   const response = await fetch(url, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
 
   if (!response.ok) {
