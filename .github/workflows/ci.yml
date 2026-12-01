@@ -57,7 +57,14 @@ jobs:
           openclaw --version
       - name: Install OneBot stub (vendored copy, see tests/_vendor/onebot_stub/VENDORED.md)
         run: python -m pip install ./tests/_vendor/onebot_stub
-      - name: Run scenario
+      - name: Run scenario (phase 1, requireMention)
+        run: bash tests/e2e/run.sh
+      - name: Run scenario (phase 2, ambient room events, M-350)
+        env:
+          E2E_OUT: tests/e2e/out-phase2
+          E2E_SCENARIO: tests/scenarios/openclaw-phase2.yaml
+          E2E_CONFIG: tests/e2e/openclaw.ci.room-event.json
+          E2E_EXPECT_ROOM_EVENTS: "3"
         run: bash tests/e2e/run.sh
       - name: Step summary
         if: always()
@@ -66,6 +73,10 @@ jobs:
             echo "### OneBot stub report (OpenClaw $OPENCLAW_VERSION)"
             echo
             cat tests/e2e/out/recordings/report.md 2>/dev/null || echo "(no report)"
+            echo
+            echo "### Phase 2: ambient room events (M-350)"
+            echo
+            cat tests/e2e/out-phase2/recordings/report.md 2>/dev/null || echo "(no report)"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload artifacts
         if: always()
@@ -77,6 +88,10 @@ jobs:
             tests/e2e/out/*.jsonl
             tests/e2e/out/*.txt
             tests/e2e/out/recordings/
+            tests/e2e/out-phase2/*.log
+            tests/e2e/out-phase2/*.jsonl
+            tests/e2e/out-phase2/*.txt
+            tests/e2e/out-phase2/recordings/
           retention-days: 14
 
   image:
