@@ -8,6 +8,11 @@
 > - 任意关闭后都重连、不设次数上限；token 走 `Authorization: Bearer` 头；OneBot HTTP 调用 15 秒超时；
 > - 镜像 `ghcr.io/mouse9527/openclaw-onebot`（`Dockerfile`，基于官方 `2026.11.11-slim` 按 digest 固定，插件在 `/opt/openclaw-plugins/openclaw-onebot`）；
 > - `tests/e2e/`：真 OpenClaw 网关 + 本插件 + OneBot v11 桩 + 假模型的集成测试（只在 GitHub Actions 里跑）。
+> - **M-350 群聊旁听（ambient room events）**：入站时调用 OpenClaw 的 `classifyChannelInboundEvent`（与官方 Discord / Slack / Telegram 渠道同一套规则），
+>   结果写进 `ctx.InboundEventKind`。配 `requireMention: false` + `messages.groupChat.unmentionedInbound: "room_event"` 时，未 @ 的群消息作为安静的房间事件进上下文，
+>   最终回复不自动发出，她要说话得自己调 `message(action=send)`；@、戳一戳、文本控制命令、`/stop` 和私聊仍是用户请求。房间事件不按 90 秒超时处理（沉默是正常结果）。
+>   宿主的错误提示（`isError` 回复，如 "OpenClaw couldn't finish this request"）与插件自己的错误一样只进日志，`replyOnError: true` 时才发到会话里。
+>   e2e 的第二轮（`tests/scenarios/openclaw-phase2.yaml` + `openclaw.ci.room-event.json`）验证：未 @ 的群消息确实以 room_event 送达、群里保持沉默，@ 和私聊照常回复。
 >
 > 部署时 `openclaw.json` 片段：
 >
@@ -28,6 +33,15 @@
 >       allowFrom: ["group:30003", "private:20001"],
 >     },
 >   },
+> }
+> ```
+>
+> 群聊旁听（M-350）再加：
+>
+> ```json5
+> {
+>   messages: { groupChat: { unmentionedInbound: "room_event", visibleReplies: "message_tool", historyLimit: 50 } },
+>   channels: { onebot: { requireMention: false } },   // 不关提及门控，未 @ 的消息根本到不了 OpenClaw
 > }
 > ```
 

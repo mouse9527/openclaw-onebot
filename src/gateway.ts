@@ -11,6 +11,7 @@ import type {
 import { getOneBotRuntime } from "./runtime.js";
 import { reactToMessage, sendText as sendOutboundText, sendImage, sendRecord } from "./outbound.js";
 import { cleanupVoiceFiles, processVoiceSegments } from "./voice.js";
+import { resolveOneBotInboundEventKind } from "./inbound-kind.js";
 export {
   cleanupVoiceFiles,
   convertAmrToMp3,
@@ -361,6 +362,24 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
           peerId,
         });
 
+        // M-350: unmentioned group chatter becomes a quiet room event when
+        // messages.groupChat.unmentionedInbound is "room_event" (and requireMention is off).
+        const inboundEventKind = await resolveOneBotInboundEventKind({
+          cfg,
+          agentId: route.agentId,
+          isGroup,
+          wasMentioned,
+          text: combinedText,
+        });
+        if (inboundEventKind === null) {
+          log?.error(
+            `[onebot:${account.accountId}] Dropping unmentioned group message from ${peerId}: inbound event classifier unavailable`,
+          );
+          cleanupVoiceFiles(voiceFilePaths);
+          return;
+        }
+        const isRoomEvent = inboundEventKind === "room_event";
+
         // Build media payload for the platform's unified audio pipeline
         const mediaPayload: Record<string, unknown> = {};
         if (voiceMedia.length > 0) {
@@ -392,13 +411,14 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
           CommandAuthorized: commandAuthorized,
           CommandSource: "text",
           ...(isGroup ? { WasMentioned: wasMentioned } : {}),
+          InboundEventKind: inboundEventKind,
           OriginatingChannel: "onebot",
           OriginatingTo: toAddress,
           ...mediaPayload,
         });
 
         log?.info(
-          `[onebot:${account.accountId}] ctxPayload: From=${fromAddress}, SessionKey=${route.sessionKey}, ChatType=${isGroup ? "group" : "direct"}, hasAudio=${voiceMedia.length > 0}`,
+          `[onebot:${account.accountId}] ctxPayload: From=${fromAddress}, SessionKey=${route.sessionKey}, ChatType=${isGroup ? "group" : "direct"}, kind=${inboundEventKind}, hasAudio=${voiceMedia.length > 0}`,
         );
 
         const sendErrorMessage = async (errorText: string) => {
@@ -418,11 +438,15 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
           const responseTimeout = 90000;
           let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-          const timeoutPromise = new Promise<void>((_, reject) => {
-            timeoutId = setTimeout(() => {
-              if (!hasResponse) reject(new Error("Response timeout"));
-            }, responseTimeout);
-          });
+          // Room events are silent by default (the agent posts only via the message tool), so
+          // "no reply within 90 s" is the normal outcome there, not a timeout.
+          const timeoutPromise = isRoomEvent
+            ? null
+            : new Promise<void>((_, reject) => {
+                timeoutId = setTimeout(() => {
+                  if (!hasResponse) reject(new Error("Response timeout"));
+                }, responseTimeout);
+              });
 
           const dispatchPromise = pluginRuntime.channel.reply.dispatchReplyWithBufferedBlockDispatcher({
             ctx: ctxPayload,
@@ -430,15 +454,24 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
             dispatcherOptions: {
               responsePrefix: messagesConfig.responsePrefix,
               deliver: async (
-                payload: { text?: string; mediaUrls?: string[]; mediaUrl?: string },
+                payload: { text?: string; mediaUrls?: string[]; mediaUrl?: string; isError?: boolean },
                 info: { kind: string },
               ) => {
                 hasResponse = true;
                 if (timeoutId) { clearTimeout(timeoutId); timeoutId = null; }
 
                 log?.info(
-                  `[onebot:${account.accountId}] deliver(${info.kind}): textLen=${payload.text?.length ?? 0}`,
+                  `[onebot:${account.accountId}] deliver(${info.kind}): textLen=${payload.text?.length ?? 0}${payload.isError ? " isError" : ""}`,
                 );
+
+                // M-350: host error notices ("OpenClaw couldn't finish this request ...") are for
+                // operators, not for the chat. Same rule as sendErrorMessage: log unless replyOnError.
+                if (payload.isError === true && !replyOnError) {
+                  log?.error(
+                    `[onebot:${account.accountId}] Suppressed error reply to ${fromAddress}: ${(payload.text ?? "").slice(0, 200)}`,
+                  );
+                  return;
+                }
 
                 let replyText = payload.text ?? "";
                 let audioSendFailed = false;
@@ -500,7 +533,7 @@ export async function startGateway(ctx: GatewayContext): Promise<void> {
           });
 
           try {
-            await Promise.race([dispatchPromise, timeoutPromise]);
+            await (timeoutPromise ? Promise.race([dispatchPromise, timeoutPromise]) : dispatchPromise);
           } catch (err) {
             if (timeoutId) clearTimeout(timeoutId);
             if (!hasResponse) {

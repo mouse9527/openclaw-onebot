@@ -15,6 +15,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HERE="$ROOT/tests/e2e"
 OUT="${E2E_OUT:-$HERE/out}"
 SCENARIO="${E2E_SCENARIO:-$ROOT/tests/scenarios/openclaw-phase1.yaml}"
+CONFIG="${E2E_CONFIG:-$HERE/openclaw.ci.json}"   # M-350: openclaw.ci.room-event.json for phase 2
 rm -rf "$OUT"
 mkdir -p "$OUT/recordings"
 
@@ -38,7 +39,7 @@ test -f "$HOST_OPENCLAW/package.json"
 ln -sfn "$HOST_OPENCLAW" "$PLUGIN_DIR/node_modules/openclaw"
 rm -f "$PLUGIN_DIR/package-lock.json"
 
-python3 - "$HERE/openclaw.ci.json" "$OPENCLAW_CONFIG_PATH" "$PLUGIN_DIR" <<'PY'
+python3 - "$CONFIG" "$OPENCLAW_CONFIG_PATH" "$PLUGIN_DIR" <<'PY'
 import json, sys
 src, dst, plugin_dir = sys.argv[1:4]
 cfg = json.load(open(src, encoding="utf-8"))
@@ -105,3 +106,10 @@ if [ "$status" != 0 ]; then
   echo "onebot-stub exited with $status"; tail -n 200 "$OUT/gateway.log"; exit "$status"
 fi
 python3 "$HERE/check_report.py" "$OUT/recordings/report.json" --target openclaw
+if [ -n "${E2E_EXPECT_ROOM_EVENTS:-}" ]; then
+  # Phase 2: the unmentioned group messages must have reached the agent as room events
+  # (silence because of the classification, not because the bridge dropped them).
+  n=$(grep -c "ChatType=group, kind=room_event" "$OUT/gateway.log" || true)
+  echo "room_event dispatches: $n (expected >= $E2E_EXPECT_ROOM_EVENTS)"
+  [ "$n" -ge "$E2E_EXPECT_ROOM_EVENTS" ] || { echo "FAIL: too few room_event dispatches"; exit 1; }
+fi
